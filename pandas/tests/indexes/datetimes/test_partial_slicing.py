@@ -553,6 +553,70 @@ def test_string_slice_vs_datetime_slice_consistency():
     tm.assert_frame_equal(str_slice, dt_slice)
 
 
+@pytest.mark.parametrize("unit", ["s", "ms", "us"])
+def test_string_slice_start_finer_than_unit(unit, frame_or_series):
+    # GH#72894 a string start more precise than the index unit must not pull in
+    # the row before it, matching the Timestamp bound
+    step = pd.Timedelta(1, unit=unit).as_unit("ns")
+    half = step / 2
+    first = pd.Timestamp("2024-05-01 09:30:00").as_unit("ns")
+    idx = pd.DatetimeIndex([first, first + step, first + 2 * step]).as_unit(unit)
+    obj = frame_or_series(np.arange(3), index=idx)
+
+    start = first + half
+    start_str = start.isoformat()
+    end_str = (first + step + half).isoformat()
+
+    tm.assert_equal(obj.loc[start_str:], obj.iloc[1:])
+    tm.assert_equal(obj.loc[start_str:], obj.loc[start:])
+    tm.assert_equal(obj.loc[start_str:end_str], obj.iloc[1:2])
+
+    # non-monotonic index goes through the boolean mask path
+    shuffled = obj.iloc[[2, 0, 1]]
+    tm.assert_equal(shuffled.loc[start_str:], shuffled.iloc[[0, 2]])
+
+    # a start exactly on a tick keeps that row
+    tm.assert_equal(obj.loc[(first + step).isoformat() :], obj.iloc[1:])
+
+    # like a nanosecond index, a non-monotonic index without the rounded start
+    #  as a label raises instead of guessing
+    gap = obj.iloc[[2, 0]]
+    msg = "non-existing keys is not allowed"
+    with pytest.raises(KeyError, match=msg):
+        gap.loc[start_str:]
+
+
+def test_string_slice_start_finer_than_unit_near_max():
+    # GH#72894 rounding the start up must not overflow near Timestamp.max
+    idx = pd.DatetimeIndex(
+        ["2262-04-11 23:47:16.853", "2262-04-11 23:47:16.854"]
+    ).as_unit("ms")
+    ser = pd.Series([1, 2], index=idx)
+    start = "2262-04-11 23:47:16.8547758"
+    assert ser.loc[start:].empty
+
+
+@pytest.mark.parametrize(
+    "values, start, expected",
+    [
+        # 02:00 does not exist on 2024-03-10 in US/Eastern
+        (
+            ["2024-03-10 01:59:58", "2024-03-10 01:59:59", "2024-03-10 03:00:00"],
+            "2024-03-10 01:59:59.5",
+            [2],
+        ),
+        # 01:00 is ambiguous on 2024-11-03 in US/Eastern
+        (["2024-11-03 00:59:58", "2024-11-03 00:59:59"], "2024-11-03 00:59:59.5", []),
+    ],
+)
+def test_string_slice_start_finer_than_unit_dst(values, start, expected):
+    # GH#72894 rounding the start up next to a DST transition must not raise
+    idx = pd.DatetimeIndex(values).tz_localize("US/Eastern").as_unit("s")
+    ser = pd.Series(np.arange(len(values)), index=idx)
+    result = ser.loc[start:]
+    tm.assert_series_equal(result, ser.iloc[expected])
+
+
 def test_datetimeindex_quarterly_slice_still_warns():
     # GH#50907 slice_locs suppresses the warning for its own internal parse of
     # the bounds; the user-facing warning from get_slice_bound must survive

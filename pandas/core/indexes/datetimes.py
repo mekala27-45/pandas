@@ -2221,7 +2221,6 @@ class DatetimeIndex(DatetimeTimedeltaMixin):
         # Can't use end_time here bc that will subtract a microsecond
         #  instead of a nanosecond
         end = (per + 1).start_time - np.timedelta64(1, "ns")
-        start = start.as_unit(self.unit)
         end = end.as_unit(self.unit)
 
         # GH 24076
@@ -2230,6 +2229,15 @@ class DatetimeIndex(DatetimeTimedeltaMixin):
         # timezone
         start = start.tz_localize(parsed.tzinfo)
         end = end.tz_localize(parsed.tzinfo)
+
+        # GH#72894 a start finer than the index unit must move up to the next
+        #  tick, otherwise the slice picks up the row before the start. This is
+        #  done after localizing so the new tick is never a nonexistent or
+        #  ambiguous wall time.
+        start_unit = start.as_unit(self.unit)
+        if start_unit < start:
+            start_unit += Timedelta(1, unit=self.unit).as_unit(self.unit)
+        start = start_unit
 
         if parsed.tzinfo is not None:
             if self.tz is None:
