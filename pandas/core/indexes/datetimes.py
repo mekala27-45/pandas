@@ -55,7 +55,10 @@ from pandas.core.indexes.base import (
     Index,
     maybe_extract_name,
 )
-from pandas.core.indexes.datetimelike import DatetimeTimedeltaMixin
+from pandas.core.indexes.datetimelike import (
+    DatetimeTimedeltaMixin,
+    _to_unit_tick,
+)
 from pandas.core.tools.times import to_time
 
 if TYPE_CHECKING:
@@ -2214,6 +2217,21 @@ class DatetimeIndex(DatetimeTimedeltaMixin):
         -------
         lower, upper: pd.Timestamp
         """
+        start, end = self._parsed_string_to_slice_bounds(reso, parsed)
+        # GH#72894 a start finer than the index unit must move up to the next
+        #  tick, otherwise the start picks up the value before it
+        return _to_unit_tick(start, self.unit, round_up=True), _to_unit_tick(
+            end, self.unit, round_up=False
+        )
+
+    def _parsed_string_to_slice_bounds(
+        self, reso: Resolution, parsed: dt.datetime
+    ) -> tuple[Timestamp, Timestamp]:
+        """
+        Bounds for a parsed time string in nanoseconds, before matching the
+        index unit. Slicing rounds them to the index unit like Timestamp bounds,
+        in the direction that depends on the side and the index order.
+        """
         freq = OFFSET_TO_PERIOD_FREQSTR.get(reso.attr_abbrev, reso.attr_abbrev)
         # tz is re-applied below, GH#47005
         per = Period(parsed.replace(tzinfo=None), freq=freq)
@@ -2221,7 +2239,6 @@ class DatetimeIndex(DatetimeTimedeltaMixin):
         # Can't use end_time here bc that will subtract a microsecond
         #  instead of a nanosecond
         end = (per + 1).start_time - np.timedelta64(1, "ns")
-        end = end.as_unit(self.unit)
 
         # GH 24076
         # If an incoming date string contained a UTC offset, need to localize
@@ -2229,15 +2246,6 @@ class DatetimeIndex(DatetimeTimedeltaMixin):
         # timezone
         start = start.tz_localize(parsed.tzinfo)
         end = end.tz_localize(parsed.tzinfo)
-
-        # GH#72894 a start finer than the index unit must move up to the next
-        #  tick, otherwise the slice picks up the row before the start. This is
-        #  done after localizing so the new tick is never a nonexistent or
-        #  ambiguous wall time.
-        start_unit = start.as_unit(self.unit)
-        if start_unit < start:
-            start_unit += Timedelta(1, unit=self.unit).as_unit(self.unit)
-        start = start_unit
 
         if parsed.tzinfo is not None:
             if self.tz is None:
@@ -2404,11 +2412,14 @@ class DatetimeIndex(DatetimeTimedeltaMixin):
         in_index = True
         if start is not None:
             start_casted = self._maybe_cast_slice_bound(start, "left")
+            # GH#72894 the mask keeps values at or after the start
+            start_casted = _to_unit_tick(start_casted, self.unit, round_up=True)
             mask = start_casted <= self
             in_index &= (start_casted == self).any()
 
         if end is not None:
             end_casted = self._maybe_cast_slice_bound(end, "right")
+            end_casted = _to_unit_tick(end_casted, self.unit, round_up=False)
             mask = (self <= end_casted) & mask
             in_index &= (end_casted == self).any()
 

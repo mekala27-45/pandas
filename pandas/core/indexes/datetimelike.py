@@ -505,6 +505,11 @@ class DatetimeIndexOpsMixin(NDArrayBackedExtensionIndex, ABC):
     def _parsed_string_to_bounds(self, reso: Resolution, parsed):
         raise NotImplementedError
 
+    def _parsed_string_to_slice_bounds(self, reso: Resolution, parsed):
+        # bounds used for label slicing; subclasses may return them at a finer
+        #  unit than the index and leave the rounding to _searchsorted_monotonic
+        return self._parsed_string_to_bounds(reso, parsed)
+
     def _parse_with_reso(self, label: str) -> tuple[datetime, Resolution]:
         # overridden by TimedeltaIndex
         freqstr: str | None
@@ -627,7 +632,7 @@ class DatetimeIndexOpsMixin(NDArrayBackedExtensionIndex, ABC):
                 # PI -> string cannot be parsed as datetime-like
                 self._raise_invalid_indexer("slice", label, err)
 
-            lower, upper = self._parsed_string_to_bounds(reso, parsed)
+            lower, upper = self._parsed_string_to_slice_bounds(reso, parsed)
             return lower if side == "left" else upper
         elif not isinstance(label, self._data._recognized_scalars):
             self._raise_invalid_indexer("slice", label)
@@ -1477,18 +1482,24 @@ class DatetimeTimedeltaMixin(DatetimeIndexOpsMixin, ABC):
         return self._data._from_backing_data(result)
 
     def _searchsorted_monotonic(self, label, side: Literal["left", "right"] = "left"):
-        if (
-            self.is_monotonic_increasing
-            and isinstance(label, (Timestamp, Timedelta))
-            and abbrev_to_npy_unit(label.unit) > abbrev_to_npy_unit(self.unit)
-        ):
-            # For non-matching units we can safely round down (with side=right)
-            # This is needed for GH#63262
-            if side == "right":
-                label = label.as_unit(self.unit)  # this should always be a round-down
-            else:
-                # round up
-                label = label.ceil(self.unit).as_unit(self.unit)
+        if isinstance(label, (Timestamp, Timedelta)) and abbrev_to_npy_unit(
+            label.unit
+        ) > abbrev_to_npy_unit(self.unit):
+            # GH#63262, GH#72894 a label finer than the index unit is moved onto
+            #  a tick of the index unit. On an increasing index the left bound
+            #  rounds up and the right bound rounds down; on a decreasing index
+            #  the left bound is the largest value kept, so it is the other way.
+            round_up: bool | None = None
+            if self.is_monotonic_increasing:
+                round_up = side == "left"
+            elif self.is_monotonic_decreasing:
+                round_up = side == "right"
+            if round_up is not None:
+                # separate calls so each one keeps its own scalar type
+                if isinstance(label, Timestamp):
+                    label = _to_unit_tick(label, self.unit, round_up)
+                else:
+                    label = _to_unit_tick(label, self.unit, round_up)
 
         return super()._searchsorted_monotonic(label, side)
 
@@ -1747,3 +1758,22 @@ class DatetimeTimedeltaMixin(DatetimeIndexOpsMixin, ABC):
             freq = self._get_getitem_freq(maybe_slice)
             result._freq = freq
         return result
+
+
+def _to_unit_tick[T: (Timestamp, Timedelta)](
+    label: T, unit: TimeUnit, round_up: bool
+) -> T:
+    """
+    Move a Timestamp or Timedelta onto a tick of ``unit``, rounding down or up.
+
+    Unlike ``ceil`` this cannot overflow near the implementation bounds, and on
+    a timezone-aware Timestamp it works on the UTC value, so the new tick is
+    never a nonexistent or ambiguous wall time.
+    """
+    result = label.as_unit(unit)
+    tick = Timedelta(1, unit=unit).as_unit(unit)
+    if result > label:
+        result -= tick
+    if round_up and result < label:
+        result += tick
+    return result

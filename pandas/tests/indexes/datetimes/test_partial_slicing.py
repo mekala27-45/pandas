@@ -586,6 +586,33 @@ def test_string_slice_start_finer_than_unit(unit, frame_or_series):
         gap.loc[start_str:]
 
 
+@pytest.mark.parametrize("unit", ["s", "ms", "us"])
+@pytest.mark.parametrize("start_type", [str, pd.Timestamp])
+@pytest.mark.parametrize("stop_type", [str, pd.Timestamp])
+def test_slice_bounds_finer_than_unit_decreasing(unit, start_type, stop_type):
+    # GH#72894 on a decreasing index the start is the largest value kept and the
+    #  stop the smallest, so finer bounds round the other way
+    if start_type is str and stop_type is str:
+        pytest.skip("two strings on a non-increasing index use a value mask")
+    step = pd.Timedelta(1, unit=unit).as_unit("ns")
+    half = step / 2
+    first = pd.Timestamp("2024-05-01 09:30:00").as_unit("ns")
+    values = [first + 2 * step, first + step, first]
+    obj = pd.Series([2, 1, 0], index=pd.DatetimeIndex(values).as_unit(unit))
+
+    start = start_type((first + step + half).isoformat())
+    stop = stop_type((first + half).isoformat())
+    tm.assert_series_equal(obj.loc[start:stop], obj.iloc[1:2])
+    if start_type is pd.Timestamp:
+        tm.assert_series_equal(obj.loc[start:], obj.iloc[1:])
+    if stop_type is pd.Timestamp:
+        tm.assert_series_equal(obj.loc[:stop], obj.iloc[:2])
+
+    # matches the same slice on a nanosecond index
+    obj_ns = pd.Series([2, 1, 0], index=pd.DatetimeIndex(values).as_unit("ns"))
+    assert obj.loc[start:stop].tolist() == obj_ns.loc[start:stop].tolist()
+
+
 def test_string_slice_start_finer_than_unit_near_max():
     # GH#72894 rounding the start up must not overflow near Timestamp.max
     idx = pd.DatetimeIndex(
