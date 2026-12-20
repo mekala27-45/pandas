@@ -1770,10 +1770,7 @@ def _to_unit_tick[T: (Timestamp, Timedelta)](
     a timezone-aware Timestamp it works on the UTC value, so the new tick is
     never a nonexistent or ambiguous wall time.
     """
-    result = label.as_unit(unit)
-    tick = Timedelta(1, unit=unit).as_unit(unit)
-    if result > label:
-        result -= tick
+    result = label.as_unit(unit)  # as_unit always rounds down
     if round_up and result < label:
-        result += tick
+        result += Timedelta(1, unit=unit).as_unit(unit)
     return result

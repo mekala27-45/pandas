@@ -324,6 +324,21 @@ class TestMaybeCastSliceBound:
             indexer_sl(obj)[tdi[0] : "foo"]
 
 
+class TestSliceBoundFinerThanUnit:
+    @pytest.mark.parametrize("unit", ["s", "ms"])
+    def test_slice_decreasing_timedelta_bounds_finer_than_unit(self, unit):
+        # GH#72894 on a decreasing index the start rounds down and the stop up
+        step = pd.Timedelta(1, unit=unit).as_unit("ns")
+        tdi = pd.TimedeltaIndex([2 * step, step, pd.Timedelta(0)]).as_unit(unit)
+        ser = pd.Series([2, 1, 0], index=tdi)
+        result = ser.loc[1.5 * step : 0.5 * step]
+        tm.assert_series_equal(result, ser.iloc[1:2])
+
+        increasing = ser.iloc[::-1]
+        result = increasing.loc[0.5 * step : 1.5 * step]
+        tm.assert_series_equal(result, increasing.iloc[1:2])
+
+
 class TestStringSliceResolution:
     """Tests for GH#33603 - string resolution for TimedeltaIndex slicing."""
 

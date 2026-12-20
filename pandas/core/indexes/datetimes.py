@@ -2218,17 +2218,13 @@ class DatetimeIndex(DatetimeTimedeltaMixin):
         lower, upper: pd.Timestamp
         """
         start, end = self._parsed_string_to_slice_bounds(reso, parsed)
-        # GH#72894 a start finer than the index unit must move up to the next
-        #  tick, otherwise the start picks up the value before it
-        return _to_unit_tick(start, self.unit, round_up=True), _to_unit_tick(
-            end, self.unit, round_up=False
-        )
+        return start.as_unit(self.unit), end.as_unit(self.unit)
 
     def _parsed_string_to_slice_bounds(
         self, reso: Resolution, parsed: dt.datetime
     ) -> tuple[Timestamp, Timestamp]:
         """
-        Bounds for a parsed time string in nanoseconds, before matching the
+        Bounds for a parsed time string at full precision, before matching the
         index unit. Slicing rounds them to the index unit like Timestamp bounds,
         in the direction that depends on the side and the index order.
         """

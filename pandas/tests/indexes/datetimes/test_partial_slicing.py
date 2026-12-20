@@ -587,13 +587,13 @@ def test_string_slice_start_finer_than_unit(unit, frame_or_series):
 
 
 @pytest.mark.parametrize("unit", ["s", "ms", "us"])
-@pytest.mark.parametrize("start_type", [str, pd.Timestamp])
-@pytest.mark.parametrize("stop_type", [str, pd.Timestamp])
+@pytest.mark.parametrize(
+    "start_type, stop_type",
+    [(str, pd.Timestamp), (pd.Timestamp, str), (pd.Timestamp, pd.Timestamp)],
+)
 def test_slice_bounds_finer_than_unit_decreasing(unit, start_type, stop_type):
     # GH#72894 on a decreasing index the start is the largest value kept and the
     #  stop the smallest, so finer bounds round the other way
-    if start_type is str and stop_type is str:
-        pytest.skip("two strings on a non-increasing index use a value mask")
     step = pd.Timedelta(1, unit=unit).as_unit("ns")
     half = step / 2
     first = pd.Timestamp("2024-05-01 09:30:00").as_unit("ns")
@@ -611,6 +611,21 @@ def test_slice_bounds_finer_than_unit_decreasing(unit, start_type, stop_type):
     # matches the same slice on a nanosecond index
     obj_ns = pd.Series([2, 1, 0], index=pd.DatetimeIndex(values).as_unit("ns"))
     assert obj.loc[start:stop].tolist() == obj_ns.loc[start:stop].tolist()
+
+
+def test_slice_mixed_bounds_finer_than_unit_non_monotonic():
+    # GH#72894 like a nanosecond index, a finer string start on a non-monotonic
+    #  index is not moved onto the previous row
+    idx = pd.DatetimeIndex(
+        [
+            "2024-05-01 09:30:00.002",
+            "2024-05-01 09:30:00.000",
+            "2024-05-01 09:30:00.001",
+        ]
+    ).as_unit("ms")
+    ser = pd.Series([11.0, 10.0, 10.5], index=idx)
+    with pytest.raises(KeyError, match="non-monotonic"):
+        ser.loc["2024-05-01 09:30:00.0005" : pd.Timestamp("2024-05-01 09:30:00.001")]
 
 
 def test_string_slice_start_finer_than_unit_near_max():
